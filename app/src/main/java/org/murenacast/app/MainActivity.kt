@@ -1,8 +1,13 @@
 package org.murenacast.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,18 +25,17 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,19 +51,24 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import org.murenacast.app.data.AppSettings
@@ -68,6 +77,10 @@ import org.murenacast.app.data.PodcastEntity
 import org.murenacast.app.network.PodcastSearchResult
 import org.murenacast.app.player.PlayerUiState
 import org.murenacast.app.ui.MainViewModel
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,6 +96,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
+    val context = LocalContext.current
     val podcasts by vm.podcasts.collectAsState()
     val episodes by vm.episodes.collectAsState()
     val settings by vm.settings.collectAsState()
@@ -93,6 +107,22 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let {
@@ -121,7 +151,8 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
                         episode = ep,
                         onTogglePlay = { vm.playerController.togglePlayPause() },
                         onBack15 = { vm.playerController.seekBack15s() },
-                        onForward30 = { vm.playerController.seekForward30s() }
+                        onForward15 = { vm.playerController.seekForward15s() },
+                        onSeekTo = { vm.playerController.seekTo(it) }
                     )
                 }
                 NavigationBar {
@@ -212,60 +243,116 @@ private fun EpisodesTab(
         return
     }
 
+    val sorted = remember(episodes) {
+        episodes.sortedByDescending { it.publishedAtMillis }
+    }
+    val grouped = remember(sorted) {
+        sorted.groupBy { formatDateHeader(it.publishedAtMillis) }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(episodes, key = { it.guid }) { ep ->
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        grouped.forEach { (dateLabel, dayEpisodes) ->
+            item(key = "header_$dateLabel") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    AsyncImage(
-                        model = ep.artworkUrl,
-                        contentDescription = null,
-                        modifier = Modifier.size(56.dp)
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = ep.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                    Spacer(Modifier.height(4.dp))
+                    HorizontalDivider()
+                }
+            }
+            items(dayEpisodes, key = { it.guid }) { ep ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = ep.artworkUrl,
+                            contentDescription = null,
+                            modifier = Modifier.size(56.dp)
                         )
-                        Text(
-                            text = ep.podcastTitle + if (ep.localFilePath != null) " • Downloaded" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(onClick = { onPlay(ep) }) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Play")
-                    }
-                    if (ep.localFilePath == null) {
-                        IconButton(onClick = { onDownload(ep) }) {
-                            Icon(Icons.Default.Download, contentDescription = "Download")
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = ep.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append(ep.podcastTitle)
+                                    if (ep.localFilePath != null) append(" • Downloaded")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (ep.isPlayed) {
+                                Spacer(Modifier.height(4.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Text(
+                                        text = "Played",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
-                    } else {
-                        IconButton(onClick = { onDeleteDownload(ep) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete File")
+                        IconButton(onClick = { onPlay(ep) }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Play")
                         }
-                    }
-                    if (!ep.isPlayed) {
-                        IconButton(onClick = { onMarkPlayed(ep) }) {
-                            Icon(Icons.Default.Check, contentDescription = "Mark Played")
+                        if (ep.localFilePath == null) {
+                            IconButton(onClick = { onDownload(ep) }) {
+                                Icon(Icons.Default.Download, contentDescription = "Download")
+                            }
+                        } else {
+                            IconButton(onClick = { onDeleteDownload(ep) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete File")
+                            }
+                        }
+                        if (!ep.isPlayed) {
+                            IconButton(onClick = { onMarkPlayed(ep) }) {
+                                Icon(Icons.Default.Check, contentDescription = "Mark Played")
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private fun formatDateHeader(timestampMillis: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = timestampMillis }
+    val today = Calendar.getInstance()
+    val yesterday = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+
+    return when {
+        cal.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
+            cal.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR) -> "Today"
+        cal.get(Calendar.YEAR) == yesterday.get(Calendar.YEAR) &&
+            cal.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR) -> "Yesterday"
+        else -> SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()).format(Date(timestampMillis))
     }
 }
 
@@ -455,31 +542,76 @@ private fun MiniPlayerBar(
     episode: EpisodeEntity,
     onTogglePlay: () -> Unit,
     onBack15: () -> Unit,
-    onForward30: () -> Unit
+    onForward15: () -> Unit,
+    onSeekTo: (Long) -> Unit
 ) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPositionMs by remember { mutableFloatStateOf(0f) }
+
+    val durationMs = state.durationMs.coerceAtLeast(1L)
+    val displayPosMs = if (isDragging) dragPositionMs.toLong() else state.positionMs
+
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(episode.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(episode.podcastTitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(episode.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(episode.podcastTitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = onBack15) {
+                    Text("-15s")
+                }
+                IconButton(onClick = onTogglePlay) {
+                    Icon(
+                        if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pause"
+                    )
+                }
+                TextButton(onClick = onForward15) {
+                    Text("+15s")
+                }
             }
-            IconButton(onClick = onBack15) {
-                Icon(Icons.Default.Replay10, contentDescription = "Back")
-            }
-            IconButton(onClick = onTogglePlay) {
-                Icon(
-                    if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = "Play/Pause"
-                )
-            }
-            IconButton(onClick = onForward30) {
-                Icon(Icons.Default.Forward30, contentDescription = "Forward 30s")
+
+            Slider(
+                value = displayPosMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                onValueChange = {
+                    isDragging = true
+                    dragPositionMs = it
+                },
+                onValueChangeFinished = {
+                    onSeekTo(dragPositionMs.toLong())
+                    isDragging = false
+                },
+                valueRange = 0f..durationMs.toFloat(),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(formatDuration(displayPosMs), style = MaterialTheme.typography.labelSmall)
+                Text(formatDuration(state.durationMs), style = MaterialTheme.typography.labelSmall)
             }
         }
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, mins, secs)
+    } else {
+        "%02d:%02d".format(mins, secs)
     }
 }

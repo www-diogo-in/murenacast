@@ -21,7 +21,7 @@ import org.murenacast.app.worker.NightlyScheduler
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = PodcastRepository(application)
     private val settingsStore = SettingsStore(application)
-    val playerController = PlayerController(application, repository, settingsStore)
+    val playerController = PlayerController(application)
 
     val podcasts: StateFlow<List<PodcastEntity>> = repository.podcastsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
