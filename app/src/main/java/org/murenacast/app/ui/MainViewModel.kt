@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.murenacast.app.data.AppSettings
 import org.murenacast.app.data.EpisodeEntity
+import org.murenacast.app.data.EpisodeFilter
 import org.murenacast.app.data.PodcastEntity
 import org.murenacast.app.data.PodcastRepository
 import org.murenacast.app.data.SettingsStore
@@ -130,6 +131,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoDeleteDays(days: Int) {
         viewModelScope.launch {
             settingsStore.setAutoDeleteDays(days)
+        }
+    }
+
+    fun setDefaultEpisodeFilter(filter: EpisodeFilter) {
+        viewModelScope.launch {
+            settingsStore.setDefaultEpisodeFilter(filter)
         }
     }
 

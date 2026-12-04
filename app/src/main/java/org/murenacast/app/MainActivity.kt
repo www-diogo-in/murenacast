@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import org.murenacast.app.data.AppSettings
 import org.murenacast.app.data.EpisodeEntity
+import org.murenacast.app.data.EpisodeFilter
 import org.murenacast.app.data.PodcastEntity
 import org.murenacast.app.network.PodcastSearchResult
 import org.murenacast.app.player.PlayerUiState
@@ -106,6 +108,8 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
     val playerState by vm.playerController.uiState.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedFilter by remember { mutableStateOf<EpisodeFilter?>(null) }
+    val activeFilter = selectedFilter ?: settings.defaultEpisodeFilter
     val snackbarHostState = remember { SnackbarHostState() }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -195,6 +199,8 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
             when (selectedTab) {
                 0 -> EpisodesTab(
                     episodes = episodes,
+                    activeFilter = activeFilter,
+                    onFilterSelected = { selectedFilter = it },
                     onPlay = { vm.playerController.playEpisode(it) },
                     onDownload = { vm.downloadEpisode(it) },
                     onDeleteDownload = { vm.deleteDownload(it.guid) },
@@ -215,6 +221,10 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
                     onNightlyHourChange = { vm.setNightlyHour(it) },
                     onToggleDeleteAfterListen = { vm.setDeleteAfterListen(it) },
                     onAutoDeleteDaysChange = { vm.setAutoDeleteDays(it) },
+                    onDefaultFilterChange = {
+                        vm.setDefaultEpisodeFilter(it)
+                        selectedFilter = it
+                    },
                     onRunCleanupNow = { vm.runCleanupNow() }
                 )
             }
@@ -225,35 +235,68 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
 @Composable
 private fun EpisodesTab(
     episodes: List<EpisodeEntity>,
+    activeFilter: EpisodeFilter,
+    onFilterSelected: (EpisodeFilter) -> Unit,
     onPlay: (EpisodeEntity) -> Unit,
     onDownload: (EpisodeEntity) -> Unit,
     onDeleteDownload: (EpisodeEntity) -> Unit,
     onMarkPlayed: (EpisodeEntity) -> Unit
 ) {
-    if (episodes.isEmpty()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("No episodes yet. Go to Discover to add an RSS feed or search podcasts.")
+    val filteredEpisodes = remember(episodes, activeFilter) {
+        when (activeFilter) {
+            EpisodeFilter.NOT_PLAYED -> episodes.filter { !it.isPlayed }
+            EpisodeFilter.ALL -> episodes
+            EpisodeFilter.DOWNLOADED -> episodes.filter { it.localFilePath != null }
         }
-        return
     }
 
-    val sorted = remember(episodes) {
-        episodes.sortedByDescending { it.publishedAtMillis }
-    }
-    val grouped = remember(sorted) {
-        sorted.groupBy { formatDateHeader(it.publishedAtMillis) }
-    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            EpisodeFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = activeFilter == filter,
+                    onClick = { onFilterSelected(filter) },
+                    label = { Text(filter.label) }
+                )
+            }
+        }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+        if (filteredEpisodes.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    when {
+                        episodes.isEmpty() -> "No episodes yet. Go to Discover to add an RSS feed or search podcasts."
+                        activeFilter == EpisodeFilter.NOT_PLAYED -> "All episodes have been played! Switch filter to All to see them."
+                        activeFilter == EpisodeFilter.DOWNLOADED -> "No downloaded episodes yet."
+                        else -> "No episodes found."
+                    }
+                )
+            }
+            return
+        }
+
+        val sorted = remember(filteredEpisodes) {
+            filteredEpisodes.sortedByDescending { it.publishedAtMillis }
+        }
+        val grouped = remember(sorted) {
+            sorted.groupBy { formatDateHeader(it.publishedAtMillis) }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
         grouped.forEach { (dateLabel, dayEpisodes) ->
             item(key = "header_$dateLabel") {
                 Column(
@@ -339,6 +382,7 @@ private fun EpisodesTab(
                 }
             }
         }
+    }
     }
 }
 
@@ -479,6 +523,7 @@ private fun SettingsTab(
     onNightlyHourChange: (Int) -> Unit,
     onToggleDeleteAfterListen: (Boolean) -> Unit,
     onAutoDeleteDaysChange: (Int) -> Unit,
+    onDefaultFilterChange: (EpisodeFilter) -> Unit,
     onRunCleanupNow: () -> Unit
 ) {
     Column(
@@ -487,6 +532,19 @@ private fun SettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        Column {
+            Text("Default Episodes Filter", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EpisodeFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = settings.defaultEpisodeFilter == filter,
+                        onClick = { onDefaultFilterChange(filter) },
+                        label = { Text(filter.label) }
+                    )
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
