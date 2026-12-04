@@ -41,6 +41,30 @@ data class PlayerUiState(
     val durationMs: Long = 0L
 )
 
+private fun EpisodeEntity.toMediaItem(): MediaItem {
+    val uri = localFilePath
+        ?.takeIf { File(it).exists() }
+        ?.let { Uri.fromFile(File(it)) }
+        ?: Uri.parse(audioUrl)
+
+    val extras = Bundle().apply {
+        putString("guid", guid)
+    }
+
+    return MediaItem.Builder()
+        .setMediaId(guid)
+        .setUri(uri)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setArtist(podcastTitle)
+                .setArtworkUri(artworkUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                .setExtras(extras)
+                .build()
+        )
+        .build()
+}
+
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
@@ -82,6 +106,15 @@ class PlaybackService : MediaSessionService() {
                             guid = guid,
                             deleteAfterListen = settings.deleteAfterListen
                         )
+                        val nextEpisode = repository.getNextUnplayedEpisode(afterGuid = guid)
+                        if (nextEpisode != null) {
+                            player.setMediaItem(nextEpisode.toMediaItem())
+                            player.prepare()
+                            if (nextEpisode.playbackPositionMs > 0L) {
+                                player.seekTo(nextEpisode.playbackPositionMs)
+                            }
+                            player.play()
+                        }
                     }
                 }
             }
@@ -122,6 +155,7 @@ class PlayerController(
     private val context: Context
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val repository = PodcastRepository(context.applicationContext)
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
 
@@ -141,6 +175,18 @@ class PlayerController(
 
     private fun attachControllerListener(controller: MediaController) {
         controller.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val guid = mediaItem?.mediaId ?: return
+                scope.launch {
+                    val episode = repository.getEpisodeByGuid(guid)
+                    _uiState.value = _uiState.value.copy(
+                        currentEpisode = episode ?: _uiState.value.currentEpisode,
+                        positionMs = controller.currentPosition.coerceAtLeast(0L),
+                        durationMs = controller.duration.coerceAtLeast(0L)
+                    )
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _uiState.value = _uiState.value.copy(
                     isPlaying = isPlaying,
@@ -151,9 +197,14 @@ class PlayerController(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
-                    stopProgressPolling()
-                    _uiState.value = PlayerUiState()
+                if (playbackState == Player.STATE_ENDED && !controller.hasNextMediaItem()) {
+                    scope.launch {
+                        delay(400L)
+                        if (controller.playbackState == Player.STATE_ENDED && !controller.isPlaying) {
+                            stopProgressPolling()
+                            _uiState.value = PlayerUiState()
+                        }
+                    }
                 } else {
                     syncStateFromController(controller)
                 }
@@ -165,6 +216,15 @@ class PlayerController(
     }
 
     private fun syncStateFromController(controller: MediaController) {
+        val guid = controller.currentMediaItem?.mediaId
+        if (guid != null && _uiState.value.currentEpisode?.guid != guid) {
+            scope.launch {
+                val ep = repository.getEpisodeByGuid(guid)
+                if (ep != null) {
+                    _uiState.value = _uiState.value.copy(currentEpisode = ep)
+                }
+            }
+        }
         _uiState.value = _uiState.value.copy(
             isPlaying = controller.isPlaying,
             positionMs = controller.currentPosition.coerceAtLeast(0L),
@@ -192,29 +252,7 @@ class PlayerController(
 
     fun playEpisode(episode: EpisodeEntity) {
         val controller = mediaController ?: return
-        val uri = episode.localFilePath
-            ?.takeIf { File(it).exists() }
-            ?.let { Uri.fromFile(File(it)) }
-            ?: Uri.parse(episode.audioUrl)
-
-        val extras = Bundle().apply {
-            putString("guid", episode.guid)
-        }
-
-        val mediaItem = MediaItem.Builder()
-            .setMediaId(episode.guid)
-            .setUri(uri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(episode.title)
-                    .setArtist(episode.podcastTitle)
-                    .setArtworkUri(episode.artworkUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
-                    .setExtras(extras)
-                    .build()
-            )
-            .build()
-
-        controller.setMediaItem(mediaItem)
+        controller.setMediaItem(episode.toMediaItem())
         controller.prepare()
         if (episode.playbackPositionMs > 0L) {
             controller.seekTo(episode.playbackPositionMs)

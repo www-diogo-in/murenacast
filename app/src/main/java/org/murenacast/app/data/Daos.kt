@@ -26,6 +26,9 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes ORDER BY publishedAtMillis DESC")
     fun observeAllEpisodes(): Flow<List<EpisodeEntity>>
 
+    @Query("SELECT * FROM episodes ORDER BY publishedAtMillis DESC")
+    suspend fun getAllEpisodesOnce(): List<EpisodeEntity>
+
     @Query("SELECT * FROM episodes WHERE localFilePath IS NOT NULL ORDER BY downloadedAtMillis DESC")
     fun observeDownloadedEpisodes(): Flow<List<EpisodeEntity>>
 

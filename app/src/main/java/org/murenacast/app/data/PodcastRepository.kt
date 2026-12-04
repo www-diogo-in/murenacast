@@ -144,6 +144,25 @@ class PodcastRepository(
         expired.size
     }
 
+    suspend fun getEpisodeByGuid(guid: String): EpisodeEntity? = withContext(Dispatchers.IO) {
+        episodeDao.getByGuid(guid)
+    }
+
+    suspend fun getNextUnplayedEpisode(afterGuid: String): EpisodeEntity? = withContext(Dispatchers.IO) {
+        val all = episodeDao.getAllEpisodesOnce()
+        val currentIndex = all.indexOfFirst { it.guid == afterGuid }
+        val orderedAfter = if (currentIndex >= 0) {
+            all.drop(currentIndex + 1) + all.take(currentIndex)
+        } else {
+            all
+        }
+        val unplayed = orderedAfter.filter { !it.isPlayed && it.guid != afterGuid }
+        val nextDownloaded = unplayed.firstOrNull { ep ->
+            ep.localFilePath != null && File(ep.localFilePath).exists()
+        }
+        nextDownloaded ?: unplayed.firstOrNull()
+    }
+
     private fun sha256(input: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
         return bytes.joinToString("") { "%02x".format(it) }.take(32)
