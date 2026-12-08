@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +78,7 @@ import org.murenacast.app.data.AppSettings
 import org.murenacast.app.data.EpisodeEntity
 import org.murenacast.app.data.EpisodeFilter
 import org.murenacast.app.data.PodcastEntity
+import org.murenacast.app.network.ParsedFeed
 import org.murenacast.app.network.PodcastSearchResult
 import org.murenacast.app.player.PlayerUiState
 import org.murenacast.app.ui.MainViewModel
@@ -103,6 +106,7 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
     val episodes by vm.episodes.collectAsState()
     val settings by vm.settings.collectAsState()
     val searchResults by vm.searchResults.collectAsState()
+    val previewFeed by vm.previewFeed.collectAsState()
     val statusMessage by vm.statusMessage.collectAsState()
     val isBusy by vm.isBusy.collectAsState()
     val playerState by vm.playerController.uiState.collectAsState()
@@ -208,7 +212,13 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
                 )
                 1 -> DiscoverTab(
                     searchResults = searchResults,
+                    previewFeed = previewFeed,
                     onSearch = { vm.searchDirectory(it) },
+                    onViewShow = { vm.viewShow(it) },
+                    onBackFromPreview = { vm.clearPreview() },
+                    onStreamFromPreview = { episodesList, index ->
+                        vm.playerController.playStreamQueue(episodesList, index)
+                    },
                     onSubscribe = { vm.subscribeByRss(it) }
                 )
                 2 -> ShowsTab(
@@ -341,6 +351,9 @@ private fun EpisodesTab(
                                 text = buildString {
                                     append(ep.podcastTitle)
                                     if (ep.localFilePath != null) append(" • Downloaded")
+                                    if (ep.playbackPositionMs > 0L && !ep.isPlayed) {
+                                        append(" • Resume ${formatDuration(ep.playbackPositionMs)}")
+                                    }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
@@ -403,9 +416,83 @@ private fun formatDateHeader(timestampMillis: Long): String {
 @Composable
 private fun DiscoverTab(
     searchResults: List<PodcastSearchResult>,
+    previewFeed: ParsedFeed?,
     onSearch: (String) -> Unit,
+    onViewShow: (String) -> Unit,
+    onBackFromPreview: () -> Unit,
+    onStreamFromPreview: (List<EpisodeEntity>, Int) -> Unit,
     onSubscribe: (String) -> Unit
 ) {
+    if (previewFeed != null) {
+        val sortedEpisodes = remember(previewFeed) {
+            previewFeed.episodes.sortedByDescending { it.publishedAtMillis }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBackFromPreview) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Spacer(Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = previewFeed.podcast.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Streaming preview (no download)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Button(onClick = { onSubscribe(previewFeed.podcast.feedUrl) }) {
+                    Text("Subscribe")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(sortedEpisodes, key = { _, ep -> ep.guid }) { index, ep ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(
+                                model = ep.artworkUrl,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ep.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = formatDateHeader(ep.publishedAtMillis),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            IconButton(onClick = { onStreamFromPreview(sortedEpisodes, index) }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Stream Episode")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     var rssInput by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -469,9 +556,15 @@ private fun DiscoverTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(item.author, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        OutlinedButton(onClick = { onSubscribe(item.feedUrl) }) {
-                            Text("Subscribe")
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { onViewShow(item.feedUrl) }) {
+                                    Text("View")
+                                }
+                                Button(onClick = { onSubscribe(item.feedUrl) }) {
+                                    Text("Subscribe")
+                                }
+                            }
                         }
                     }
                 }

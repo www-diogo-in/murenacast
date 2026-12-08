@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.dataStore by preferencesDataStore(name = "murenacast_settings")
 
@@ -16,6 +17,19 @@ enum class EpisodeFilter(val label: String) {
     NOT_PLAYED("Not Played"),
     ALL("All"),
     DOWNLOADED("Downloaded")
+}
+
+data class LastPlaybackState(
+    val guid: String = "",
+    val feedUrl: String = "",
+    val title: String = "",
+    val podcastTitle: String = "",
+    val audioUrl: String = "",
+    val artworkUrl: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L
+) {
+    val isValid: Boolean get() = guid.isNotBlank() && audioUrl.isNotBlank()
 }
 
 data class AppSettings(
@@ -35,6 +49,8 @@ class SettingsStore(private val context: Context) {
         val DELETE_AFTER_LISTEN = booleanPreferencesKey("delete_after_listen")
         val AUTO_DELETE_DAYS = intPreferencesKey("auto_delete_days")
         val DEFAULT_EPISODE_FILTER = stringPreferencesKey("default_episode_filter")
+        val LAST_PLAYBACK_JSON = stringPreferencesKey("last_playback_json")
+        val EPISODE_POSITIONS_JSON = stringPreferencesKey("episode_positions_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -73,5 +89,68 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDefaultEpisodeFilter(filter: EpisodeFilter) {
         context.dataStore.edit { it[Keys.DEFAULT_EPISODE_FILTER] = filter.name }
+    }
+
+    suspend fun savePlaybackMemory(state: LastPlaybackState) {
+        if (!state.isValid) return
+        context.dataStore.edit { prefs ->
+            val obj = JSONObject().apply {
+                put("guid", state.guid)
+                put("feedUrl", state.feedUrl)
+                put("title", state.title)
+                put("podcastTitle", state.podcastTitle)
+                put("audioUrl", state.audioUrl)
+                put("artworkUrl", state.artworkUrl)
+                put("positionMs", state.positionMs)
+                put("durationMs", state.durationMs)
+            }
+            prefs[Keys.LAST_PLAYBACK_JSON] = obj.toString()
+
+            val posMap = runCatching {
+                JSONObject(prefs[Keys.EPISODE_POSITIONS_JSON] ?: "{}")
+            }.getOrElse { JSONObject() }
+            posMap.put(state.guid, state.positionMs)
+            prefs[Keys.EPISODE_POSITIONS_JSON] = posMap.toString()
+        }
+    }
+
+    suspend fun clearLastPlayback() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.LAST_PLAYBACK_JSON)
+        }
+    }
+
+    suspend fun getLastPlaybackMemory(): LastPlaybackState? {
+        val raw = context.dataStore.data.first()[Keys.LAST_PLAYBACK_JSON] ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            LastPlaybackState(
+                guid = obj.optString("guid", ""),
+                feedUrl = obj.optString("feedUrl", ""),
+                title = obj.optString("title", ""),
+                podcastTitle = obj.optString("podcastTitle", ""),
+                audioUrl = obj.optString("audioUrl", ""),
+                artworkUrl = obj.optString("artworkUrl", ""),
+                positionMs = obj.optLong("positionMs", 0L),
+                durationMs = obj.optLong("durationMs", 0L)
+            ).takeIf { it.isValid }
+        }.getOrNull()
+    }
+
+    suspend fun getSavedPosition(guid: String): Long {
+        val raw = context.dataStore.data.first()[Keys.EPISODE_POSITIONS_JSON] ?: return 0L
+        return runCatching {
+            JSONObject(raw).optLong(guid, 0L)
+        }.getOrDefault(0L)
+    }
+
+    suspend fun clearSavedPosition(guid: String) {
+        context.dataStore.edit { prefs ->
+            val posMap = runCatching {
+                JSONObject(prefs[Keys.EPISODE_POSITIONS_JSON] ?: "{}")
+            }.getOrElse { JSONObject() }
+            posMap.remove(guid)
+            prefs[Keys.EPISODE_POSITIONS_JSON] = posMap.toString()
+        }
     }
 }

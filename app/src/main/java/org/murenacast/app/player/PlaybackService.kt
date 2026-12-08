@@ -30,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.murenacast.app.MainActivity
 import org.murenacast.app.data.EpisodeEntity
+import org.murenacast.app.data.LastPlaybackState
 import org.murenacast.app.data.PodcastRepository
 import org.murenacast.app.data.SettingsStore
 import java.io.File
@@ -41,14 +42,21 @@ data class PlayerUiState(
     val durationMs: Long = 0L
 )
 
-private fun EpisodeEntity.toMediaItem(): MediaItem {
-    val uri = localFilePath
-        ?.takeIf { File(it).exists() }
-        ?.let { Uri.fromFile(File(it)) }
-        ?: Uri.parse(audioUrl)
+private fun EpisodeEntity.toMediaItem(streamOnly: Boolean = false): MediaItem {
+    val uri = if (!streamOnly) {
+        localFilePath
+            ?.takeIf { File(it).exists() }
+            ?.let { Uri.fromFile(File(it)) }
+            ?: Uri.parse(audioUrl)
+    } else {
+        Uri.parse(audioUrl)
+    }
 
     val extras = Bundle().apply {
         putString("guid", guid)
+        putString("feedUrl", feedUrl)
+        putString("audioUrl", audioUrl)
+        putBoolean("streamOnly", streamOnly)
     }
 
     return MediaItem.Builder()
@@ -65,16 +73,53 @@ private fun EpisodeEntity.toMediaItem(): MediaItem {
         .build()
 }
 
+private fun LastPlaybackState.toMediaItem(): MediaItem {
+    val extras = Bundle().apply {
+        putString("guid", guid)
+        putString("feedUrl", feedUrl)
+        putString("audioUrl", audioUrl)
+        putBoolean("streamOnly", false)
+    }
+    return MediaItem.Builder()
+        .setMediaId(guid)
+        .setUri(Uri.parse(audioUrl))
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setArtist(podcastTitle)
+                .setArtworkUri(artworkUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                .setExtras(extras)
+                .build()
+        )
+        .build()
+}
+
+private fun MediaItem.toDisplayEpisode(): EpisodeEntity {
+    val extras = mediaMetadata.extras
+    return EpisodeEntity(
+        guid = mediaId,
+        feedUrl = extras?.getString("feedUrl").orEmpty(),
+        podcastTitle = mediaMetadata.artist?.toString().orEmpty(),
+        title = mediaMetadata.title?.toString().orEmpty(),
+        audioUrl = extras?.getString("audioUrl").orEmpty(),
+        artworkUrl = mediaMetadata.artworkUri?.toString().orEmpty(),
+        publishedAtMillis = 0L
+    )
+}
+
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
+    private lateinit var repository: PodcastRepository
+    private lateinit var settingsStore: SettingsStore
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var memorySaveJob: Job? = null
 
     @UnstableApi
     override fun onCreate() {
         super.onCreate()
-        val repository = PodcastRepository(applicationContext)
-        val settingsStore = SettingsStore(applicationContext)
+        repository = PodcastRepository(applicationContext)
+        settingsStore = SettingsStore(applicationContext)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -90,30 +135,51 @@ class PlaybackService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                val guid = player.currentMediaItem?.mediaId ?: return
-                if (!isPlaying) {
-                    val pos = player.currentPosition
-                    serviceScope.launch { repository.updatePlaybackPosition(guid, pos) }
+                if (isPlaying) {
+                    startMemorySaver()
+                } else {
+                    memorySaveJob?.cancel()
+                    persistCurrentPosition()
                 }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                persistCurrentPosition()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
-                    val guid = player.currentMediaItem?.mediaId ?: return
+                    val finishedItem = player.currentMediaItem ?: return
+                    val guid = finishedItem.mediaId
+                    val isStreamOnly = finishedItem.mediaMetadata.extras?.getBoolean("streamOnly") == true
+
                     serviceScope.launch {
-                        val settings = settingsStore.getSnapshot()
-                        repository.markEpisodePlayedAndMaybeDelete(
-                            guid = guid,
-                            deleteAfterListen = settings.deleteAfterListen
-                        )
-                        val nextEpisode = repository.getNextUnplayedEpisode(afterGuid = guid)
-                        if (nextEpisode != null) {
-                            player.setMediaItem(nextEpisode.toMediaItem())
-                            player.prepare()
-                            if (nextEpisode.playbackPositionMs > 0L) {
-                                player.seekTo(nextEpisode.playbackPositionMs)
+                        settingsStore.clearSavedPosition(guid)
+                        if (isStreamOnly) {
+                            if (!player.hasNextMediaItem()) {
+                                settingsStore.clearLastPlayback()
                             }
-                            player.play()
+                        } else {
+                            val settings = settingsStore.getSnapshot()
+                            repository.markEpisodePlayedAndMaybeDelete(
+                                guid = guid,
+                                deleteAfterListen = settings.deleteAfterListen
+                            )
+                            val nextEpisode = repository.getNextUnplayedEpisode(afterGuid = guid)
+                            if (nextEpisode != null) {
+                                player.setMediaItem(nextEpisode.toMediaItem())
+                                player.prepare()
+                                val savedPos = maxOf(
+                                    nextEpisode.playbackPositionMs,
+                                    settingsStore.getSavedPosition(nextEpisode.guid)
+                                )
+                                if (savedPos > 0L) {
+                                    player.seekTo(savedPos)
+                                }
+                                player.play()
+                            } else {
+                                settingsStore.clearLastPlayback()
+                            }
                         }
                     }
                 }
@@ -132,9 +198,45 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
+    private fun startMemorySaver() {
+        memorySaveJob?.cancel()
+        memorySaveJob = serviceScope.launch {
+            while (isActive) {
+                persistCurrentPosition()
+                delay(5000L)
+            }
+        }
+    }
+
+    private fun persistCurrentPosition() {
+        val item = player.currentMediaItem ?: return
+        val guid = item.mediaId
+        if (guid.isBlank()) return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val dur = player.duration.coerceAtLeast(0L)
+        val extras = item.mediaMetadata.extras
+
+        val memory = LastPlaybackState(
+            guid = guid,
+            feedUrl = extras?.getString("feedUrl").orEmpty(),
+            title = item.mediaMetadata.title?.toString().orEmpty(),
+            podcastTitle = item.mediaMetadata.artist?.toString().orEmpty(),
+            audioUrl = extras?.getString("audioUrl").orEmpty(),
+            artworkUrl = item.mediaMetadata.artworkUri?.toString().orEmpty(),
+            positionMs = pos,
+            durationMs = dur
+        )
+
+        serviceScope.launch {
+            settingsStore.savePlaybackMemory(memory)
+            repository.updatePlaybackPosition(guid, pos)
+        }
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        persistCurrentPosition()
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -142,6 +244,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        memorySaveJob?.cancel()
+        persistCurrentPosition()
         mediaSession?.run {
             player.release()
             release()
@@ -156,6 +260,7 @@ class PlayerController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val repository = PodcastRepository(context.applicationContext)
+    private val settingsStore = SettingsStore(context.applicationContext)
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
 
@@ -169,18 +274,45 @@ class PlayerController(
             val controller = runCatching { controllerFuture.get() }.getOrNull() ?: return@addListener
             mediaController = controller
             attachControllerListener(controller)
-            syncStateFromController(controller)
+            restoreOrSyncController(controller)
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun restoreOrSyncController(controller: MediaController) {
+        if (controller.mediaItemCount > 0) {
+            syncStateFromController(controller)
+            return
+        }
+        scope.launch {
+            val memory = settingsStore.getLastPlaybackMemory() ?: return@launch
+            val savedEpisode = repository.getEpisodeByGuid(memory.guid)
+            val mediaItem = savedEpisode?.toMediaItem() ?: memory.toMediaItem()
+            val displayEpisode = savedEpisode ?: mediaItem.toDisplayEpisode()
+
+            controller.setMediaItem(mediaItem)
+            controller.prepare()
+            if (memory.positionMs > 0L) {
+                controller.seekTo(memory.positionMs)
+            }
+            controller.pause()
+
+            _uiState.value = PlayerUiState(
+                currentEpisode = displayEpisode,
+                isPlaying = false,
+                positionMs = memory.positionMs,
+                durationMs = memory.durationMs
+            )
+        }
     }
 
     private fun attachControllerListener(controller: MediaController) {
         controller.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                val guid = mediaItem?.mediaId ?: return
+                val item = mediaItem ?: return
                 scope.launch {
-                    val episode = repository.getEpisodeByGuid(guid)
+                    val episode = repository.getEpisodeByGuid(item.mediaId) ?: item.toDisplayEpisode()
                     _uiState.value = _uiState.value.copy(
-                        currentEpisode = episode ?: _uiState.value.currentEpisode,
+                        currentEpisode = episode,
                         positionMs = controller.currentPosition.coerceAtLeast(0L),
                         durationMs = controller.duration.coerceAtLeast(0L)
                     )
@@ -216,13 +348,11 @@ class PlayerController(
     }
 
     private fun syncStateFromController(controller: MediaController) {
-        val guid = controller.currentMediaItem?.mediaId
-        if (guid != null && _uiState.value.currentEpisode?.guid != guid) {
+        val item = controller.currentMediaItem
+        if (item != null && _uiState.value.currentEpisode?.guid != item.mediaId) {
             scope.launch {
-                val ep = repository.getEpisodeByGuid(guid)
-                if (ep != null) {
-                    _uiState.value = _uiState.value.copy(currentEpisode = ep)
-                }
+                val ep = repository.getEpisodeByGuid(item.mediaId) ?: item.toDisplayEpisode()
+                _uiState.value = _uiState.value.copy(currentEpisode = ep)
             }
         }
         _uiState.value = _uiState.value.copy(
@@ -252,18 +382,47 @@ class PlayerController(
 
     fun playEpisode(episode: EpisodeEntity) {
         val controller = mediaController ?: return
-        controller.setMediaItem(episode.toMediaItem())
-        controller.prepare()
-        if (episode.playbackPositionMs > 0L) {
-            controller.seekTo(episode.playbackPositionMs)
+        scope.launch {
+            val savedPos = maxOf(
+                episode.playbackPositionMs,
+                settingsStore.getSavedPosition(episode.guid)
+            )
+            controller.setMediaItem(episode.toMediaItem(streamOnly = false))
+            controller.prepare()
+            if (savedPos > 0L) {
+                controller.seekTo(savedPos)
+            }
+            controller.play()
+            _uiState.value = PlayerUiState(
+                currentEpisode = episode,
+                isPlaying = true,
+                positionMs = savedPos,
+                durationMs = (episode.durationSeconds * 1000L).coerceAtLeast(0L)
+            )
         }
-        controller.play()
-        _uiState.value = PlayerUiState(
-            currentEpisode = episode,
-            isPlaying = true,
-            positionMs = episode.playbackPositionMs,
-            durationMs = (episode.durationSeconds * 1000L).coerceAtLeast(0L)
-        )
+    }
+
+    fun playStreamQueue(episodes: List<EpisodeEntity>, startIndex: Int) {
+        val controller = mediaController ?: return
+        val queue = episodes.drop(startIndex.coerceAtLeast(0))
+        if (queue.isEmpty()) return
+        val first = queue.first()
+        scope.launch {
+            val savedPos = maxOf(
+                first.playbackPositionMs,
+                settingsStore.getSavedPosition(first.guid)
+            )
+            val items = queue.map { it.toMediaItem(streamOnly = true) }
+            controller.setMediaItems(items, 0, savedPos)
+            controller.prepare()
+            controller.play()
+            _uiState.value = PlayerUiState(
+                currentEpisode = first,
+                isPlaying = true,
+                positionMs = savedPos,
+                durationMs = (first.durationSeconds * 1000L).coerceAtLeast(0L)
+            )
+        }
     }
 
     fun togglePlayPause() {
@@ -277,8 +436,25 @@ class PlayerController(
 
     fun seekTo(positionMs: Long) {
         val controller = mediaController ?: return
-        controller.seekTo(positionMs.coerceAtLeast(0L))
-        _uiState.value = _uiState.value.copy(positionMs = positionMs.coerceAtLeast(0L))
+        val pos = positionMs.coerceAtLeast(0L)
+        controller.seekTo(pos)
+        _uiState.value = _uiState.value.copy(positionMs = pos)
+        val ep = _uiState.value.currentEpisode ?: return
+        scope.launch {
+            settingsStore.savePlaybackMemory(
+                LastPlaybackState(
+                    guid = ep.guid,
+                    feedUrl = ep.feedUrl,
+                    title = ep.title,
+                    podcastTitle = ep.podcastTitle,
+                    audioUrl = ep.audioUrl,
+                    artworkUrl = ep.artworkUrl,
+                    positionMs = pos,
+                    durationMs = _uiState.value.durationMs
+                )
+            )
+            repository.updatePlaybackPosition(ep.guid, pos)
+        }
     }
 
     fun seekForward15s() {

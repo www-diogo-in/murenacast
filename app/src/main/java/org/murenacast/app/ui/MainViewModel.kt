@@ -15,6 +15,7 @@ import org.murenacast.app.data.EpisodeFilter
 import org.murenacast.app.data.PodcastEntity
 import org.murenacast.app.data.PodcastRepository
 import org.murenacast.app.data.SettingsStore
+import org.murenacast.app.network.ParsedFeed
 import org.murenacast.app.network.PodcastSearchResult
 import org.murenacast.app.player.PlayerController
 import org.murenacast.app.worker.NightlyScheduler
@@ -36,6 +37,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchResults = MutableStateFlow<List<PodcastSearchResult>>(emptyList())
     val searchResults: StateFlow<List<PodcastSearchResult>> = _searchResults.asStateFlow()
 
+    private val _previewFeed = MutableStateFlow<ParsedFeed?>(null)
+    val previewFeed: StateFlow<ParsedFeed?> = _previewFeed.asStateFlow()
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -45,9 +49,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun searchDirectory(query: String) {
         viewModelScope.launch {
             _isBusy.value = true
+            _previewFeed.value = null
             _searchResults.value = repository.searchDirectory(query)
             _isBusy.value = false
         }
+    }
+
+    fun viewShow(feedUrl: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.fetchFeedPreview(feedUrl)
+            result.onSuccess { _previewFeed.value = it }
+            result.onFailure { _statusMessage.value = "Failed to load show: ${it.message}" }
+            _isBusy.value = false
+        }
+    }
+
+    fun clearPreview() {
+        _previewFeed.value = null
     }
 
     fun subscribeByRss(feedUrl: String) {

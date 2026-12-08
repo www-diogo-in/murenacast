@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.murenacast.app.network.ParsedFeed
 import org.murenacast.app.network.PodcastSearchClient
 import org.murenacast.app.network.PodcastSearchResult
 import org.murenacast.app.network.RssParser
@@ -32,6 +33,18 @@ class PodcastRepository(
 
     suspend fun searchDirectory(query: String): List<PodcastSearchResult> {
         return searchClient.search(query)
+    }
+
+    suspend fun fetchFeedPreview(feedUrl: String): Result<ParsedFeed> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalizedUrl = feedUrl.trim()
+            val request = Request.Builder().url(normalizedUrl).build()
+            httpClient.newCall(request).execute().use { response ->
+                require(response.isSuccessful) { "HTTP ${response.code} fetching feed" }
+                val stream = response.body?.byteStream() ?: error("Empty RSS response")
+                RssParser.parse(normalizedUrl, stream)
+            }
+        }
     }
 
     suspend fun subscribeByRss(feedUrl: String): Result<PodcastEntity> = withContext(Dispatchers.IO) {
