@@ -36,7 +36,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -160,7 +162,8 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
                         onTogglePlay = { vm.playerController.togglePlayPause() },
                         onBack15 = { vm.playerController.seekBack15s() },
                         onForward15 = { vm.playerController.seekForward15s() },
-                        onSeekTo = { vm.playerController.seekTo(it) }
+                        onSeekTo = { vm.playerController.seekTo(it) },
+                        onCycleSpeed = { vm.playerController.cyclePlaybackSpeed() }
                     )
                 }
                 NavigationBar {
@@ -203,6 +206,7 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
             when (selectedTab) {
                 0 -> EpisodesTab(
                     episodes = episodes,
+                    currentPlayingGuid = playerState.currentEpisode?.guid,
                     activeFilter = activeFilter,
                     onFilterSelected = { selectedFilter = it },
                     onPlay = { vm.playerController.playEpisode(it) },
@@ -245,6 +249,7 @@ fun MurenaCastScreen(vm: MainViewModel = viewModel()) {
 @Composable
 private fun EpisodesTab(
     episodes: List<EpisodeEntity>,
+    currentPlayingGuid: String?,
     activeFilter: EpisodeFilter,
     onFilterSelected: (EpisodeFilter) -> Unit,
     onPlay: (EpisodeEntity) -> Unit,
@@ -252,6 +257,13 @@ private fun EpisodesTab(
     onDeleteDownload: (EpisodeEntity) -> Unit,
     onMarkPlayed: (EpisodeEntity) -> Unit
 ) {
+    val counts = remember(episodes) {
+        mapOf(
+            EpisodeFilter.NOT_PLAYED to episodes.count { !it.isPlayed },
+            EpisodeFilter.ALL to episodes.size,
+            EpisodeFilter.DOWNLOADED to episodes.count { it.localFilePath != null }
+        )
+    }
     val filteredEpisodes = remember(episodes, activeFilter) {
         when (activeFilter) {
             EpisodeFilter.NOT_PLAYED -> episodes.filter { !it.isPlayed }
@@ -271,7 +283,7 @@ private fun EpisodesTab(
                 FilterChip(
                     selected = activeFilter == filter,
                     onClick = { onFilterSelected(filter) },
-                    label = { Text(filter.label) }
+                    label = { Text("${filter.label} (${counts[filter] ?: 0})") }
                 )
             }
         }
@@ -325,7 +337,13 @@ private fun EpisodesTab(
                 }
             }
             items(dayEpisodes, key = { it.guid }) { ep ->
+                val isCurrent = ep.guid == currentPlayingGuid
                 Card(
+                    colors = if (isCurrent) {
+                        CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                    } else {
+                        CardDefaults.cardColors()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
@@ -350,6 +368,7 @@ private fun EpisodesTab(
                             Text(
                                 text = buildString {
                                     append(ep.podcastTitle)
+                                    if (ep.durationSeconds > 0L) append(" • ${ep.durationSeconds / 60}m")
                                     if (ep.localFilePath != null) append(" • Downloaded")
                                     if (ep.playbackPositionMs > 0L && !ep.isPlayed) {
                                         append(" • Resume ${formatDuration(ep.playbackPositionMs)}")
@@ -694,7 +713,8 @@ private fun MiniPlayerBar(
     onTogglePlay: () -> Unit,
     onBack15: () -> Unit,
     onForward15: () -> Unit,
-    onSeekTo: (Long) -> Unit
+    onSeekTo: (Long) -> Unit,
+    onCycleSpeed: () -> Unit
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableFloatStateOf(0f) }
@@ -706,7 +726,7 @@ private fun MiniPlayerBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -716,10 +736,16 @@ private fun MiniPlayerBar(
                     Text(episode.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(episode.podcastTitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                TextButton(onClick = onCycleSpeed) {
+                    Text("${"%.1f".format(state.playbackSpeed)}x")
+                }
                 TextButton(onClick = onBack15) {
                     Text("-15s")
                 }
-                IconButton(onClick = onTogglePlay) {
+                FilledIconButton(
+                    onClick = onTogglePlay,
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = "Play/Pause"

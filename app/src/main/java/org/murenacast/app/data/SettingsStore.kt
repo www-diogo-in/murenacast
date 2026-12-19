@@ -3,6 +3,7 @@ package org.murenacast.app.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -38,7 +39,8 @@ data class AppSettings(
     val nightlyMinute: Int = 0,
     val deleteAfterListen: Boolean = true,
     val autoDeleteDays: Int = 30,
-    val defaultEpisodeFilter: EpisodeFilter = EpisodeFilter.NOT_PLAYED
+    val defaultEpisodeFilter: EpisodeFilter = EpisodeFilter.NOT_PLAYED,
+    val playbackSpeed: Float = 1.0f
 )
 
 class SettingsStore(private val context: Context) {
@@ -51,6 +53,7 @@ class SettingsStore(private val context: Context) {
         val DEFAULT_EPISODE_FILTER = stringPreferencesKey("default_episode_filter")
         val LAST_PLAYBACK_JSON = stringPreferencesKey("last_playback_json")
         val EPISODE_POSITIONS_JSON = stringPreferencesKey("episode_positions_json")
+        val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -62,7 +65,8 @@ class SettingsStore(private val context: Context) {
             nightlyMinute = prefs[Keys.NIGHTLY_MINUTE] ?: 0,
             deleteAfterListen = prefs[Keys.DELETE_AFTER_LISTEN] ?: true,
             autoDeleteDays = prefs[Keys.AUTO_DELETE_DAYS] ?: 30,
-            defaultEpisodeFilter = filter
+            defaultEpisodeFilter = filter,
+            playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f
         )
     }
 
@@ -89,6 +93,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDefaultEpisodeFilter(filter: EpisodeFilter) {
         context.dataStore.edit { it[Keys.DEFAULT_EPISODE_FILTER] = filter.name }
+    }
+
+    suspend fun setPlaybackSpeed(speed: Float) {
+        context.dataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.5f) }
     }
 
     suspend fun savePlaybackMemory(state: LastPlaybackState) {

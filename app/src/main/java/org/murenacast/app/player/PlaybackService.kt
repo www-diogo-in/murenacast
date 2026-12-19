@@ -9,6 +9,7 @@ import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -39,7 +40,8 @@ data class PlayerUiState(
     val currentEpisode: EpisodeEntity? = null,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f
 )
 
 private fun EpisodeEntity.toMediaItem(streamOnly: Boolean = false): MediaItem {
@@ -123,7 +125,7 @@ class PlaybackService : MediaSessionService() {
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
         player = ExoPlayer.Builder(this)
@@ -193,7 +195,41 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun getAvailableCommands(): Player.Commands {
+                return super.getAvailableCommands().buildUpon()
+                    .addAll(
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_BACK,
+                        Player.COMMAND_SEEK_FORWARD
+                    )
+                    .build()
+            }
+
+            override fun hasNextMediaItem(): Boolean = true
+            override fun hasPreviousMediaItem(): Boolean = true
+
+            override fun seekToNext() {
+                super.seekForward()
+            }
+
+            override fun seekToNextMediaItem() {
+                super.seekForward()
+            }
+
+            override fun seekToPrevious() {
+                super.seekBack()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                super.seekBack()
+            }
+        }
+
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivityIntent)
             .build()
     }
@@ -284,6 +320,10 @@ class PlayerController(
             return
         }
         scope.launch {
+            val savedSpeed = settingsStore.getSnapshot().playbackSpeed
+            controller.setPlaybackSpeed(savedSpeed)
+            _uiState.value = _uiState.value.copy(playbackSpeed = savedSpeed)
+
             val memory = settingsStore.getLastPlaybackMemory() ?: return@launch
             val savedEpisode = repository.getEpisodeByGuid(memory.guid)
             val mediaItem = savedEpisode?.toMediaItem() ?: memory.toMediaItem()
@@ -300,7 +340,8 @@ class PlayerController(
                 currentEpisode = displayEpisode,
                 isPlaying = false,
                 positionMs = memory.positionMs,
-                durationMs = memory.durationMs
+                durationMs = memory.durationMs,
+                playbackSpeed = savedSpeed
             )
         }
     }
@@ -397,7 +438,8 @@ class PlayerController(
                 currentEpisode = episode,
                 isPlaying = true,
                 positionMs = savedPos,
-                durationMs = (episode.durationSeconds * 1000L).coerceAtLeast(0L)
+                durationMs = (episode.durationSeconds * 1000L).coerceAtLeast(0L),
+                playbackSpeed = _uiState.value.playbackSpeed
             )
         }
     }
@@ -420,7 +462,8 @@ class PlayerController(
                 currentEpisode = first,
                 isPlaying = true,
                 positionMs = savedPos,
-                durationMs = (first.durationSeconds * 1000L).coerceAtLeast(0L)
+                durationMs = (first.durationSeconds * 1000L).coerceAtLeast(0L),
+                playbackSpeed = _uiState.value.playbackSpeed
             )
         }
     }
@@ -463,6 +506,15 @@ class PlayerController(
 
     fun seekBack15s() {
         mediaController?.seekBack()
+    }
+
+    fun cyclePlaybackSpeed() {
+        val speeds = listOf(1.0f, 1.2f, 1.5f, 1.8f, 2.0f)
+        val current = _uiState.value.playbackSpeed
+        val next = speeds.firstOrNull { it > current + 0.05f } ?: speeds.first()
+        mediaController?.setPlaybackSpeed(next)
+        _uiState.value = _uiState.value.copy(playbackSpeed = next)
+        scope.launch { settingsStore.setPlaybackSpeed(next) }
     }
 
     fun release() {
