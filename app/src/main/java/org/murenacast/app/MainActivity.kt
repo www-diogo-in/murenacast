@@ -1,6 +1,7 @@
 package org.murenacast.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -69,8 +73,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -338,6 +346,14 @@ private fun EpisodesTab(
             }
             items(dayEpisodes, key = { it.guid }) { ep ->
                 val isCurrent = ep.guid == currentPlayingGuid
+                val context = LocalContext.current
+                val playedFraction = when {
+                    ep.isPlayed -> 1f
+                    ep.playbackPositionMs > 0L && ep.durationSeconds > 0L ->
+                        (ep.playbackPositionMs.toFloat() / (ep.durationSeconds * 1000f)).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+                val progressBgColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                 Card(
                     colors = if (isCurrent) {
                         CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
@@ -363,7 +379,21 @@ private fun EpisodesTab(
                                 text = ep.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (playedFraction > 0f) {
+                                            Modifier.drawBehind {
+                                                drawRect(
+                                                    color = progressBgColor,
+                                                    size = size.copy(width = size.width * playedFraction)
+                                                )
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                             )
                             Text(
                                 text = buildString {
@@ -409,6 +439,17 @@ private fun EpisodesTab(
                             IconButton(onClick = { onMarkPlayed(ep) }) {
                                 Icon(Icons.Default.Check, contentDescription = "Mark Played")
                             }
+                        }
+                        IconButton(onClick = {
+                            val shareText = "${ep.title} — ${ep.podcastTitle}\n${ep.audioUrl}"
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, ep.title)
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share episode"))
+                        }) {
+                            Icon(Icons.Default.Share, contentDescription = "Share Episode")
                         }
                     }
                 }
@@ -514,6 +555,14 @@ private fun DiscoverTab(
 
     var rssInput by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
+    fun submitSearch() {
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        onSearch(searchQuery)
+    }
 
     Column(
         modifier = Modifier
@@ -550,10 +599,12 @@ private fun DiscoverTab(
                 onValueChange = { searchQuery = it },
                 label = { Text("Search podcasts...") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                 modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(8.dp))
-            Button(onClick = { onSearch(searchQuery) }) {
+            Button(onClick = { submitSearch() }) {
                 Text("Search")
             }
         }
